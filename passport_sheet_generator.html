@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Photo Sheet Generator (A4 + Custom + PDF)</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Noto Sans',Arial;margin:18px;color:#111}
+    .panel{max-width:980px;margin:0 auto;display:flex;gap:22px}
+    .controls{width:420px}
+    label{display:block;margin-top:10px;font-weight:600}
+    input,select,button{padding:8px;border:1px solid #cfcfcf;border-radius:6px;font-size:14px}
+    .row{display:flex;gap:8px;align-items:center}
+    .preview{flex:1;border:1px solid #ddd;padding:10px;border-radius:6px;background:#fafafa}
+    canvas{max-width:100%;border:1px dashed #bbb}
+    .muted{color:#666;font-size:13px}
+    .small{font-size:13px}
+    .inline {display:inline-block}
+    .btn{background:#2468f2;color:white;border:none;cursor:pointer}
+    .btn:active{transform:translateY(1px)}
+    .field-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+    #message{margin-top:8px;color:green}
+    .danger{color:#b30000}
+  </style>
+</head>
+<body>
+  <h1>Photo Sheet Generator — A4 + Custom (print-ready + PDF)</h1>
+  <p class="muted">Upload a passport photo, set photo size and sheet size (mm), then generate a print-ready image or open the print dialog. Conversion uses: px = mm × DPI / 25.4</p>
+
+  <div class="panel">
+    <div class="controls">
+      <label>Photo upload</label>
+      <input id="file" type="file" accept="image/*"><div id="fileName" class="muted small"></div>
+
+      <label>Passport photo size (mm)</label>
+      <div class="field-grid">
+        <input id="pw" type="number" value="35" min="1"> 
+        <input id="ph" type="number" value="45" min="1">
+      </div>
+      <div class="muted small">Width × Height in mm</div>
+
+      <label>Copies</label>
+      <input id="copies" type="number" value="10" min="1">
+
+      <label>DPI (print resolution)</label>
+      <select id="dpi">
+        <option value="72">72 (screen)</option>
+        <option value="150">150 (fast)</option>
+        <option value="300" selected>300 (print quality)</option>
+        <option value="600">600 (high)</option>
+      </select>
+
+      <label>Sheet / Page size (mm)</label>
+      <div class="row" style="gap:8px">
+        <select id="preset">
+          <option value="custom">Custom</option>
+          <option value="a4">A4 - 210 × 297 mm</option>
+          <option value="a4-land">A4 (landscape) - 297 × 210 mm</option>
+          <option value="85x297">85 × 297 mm (custom strip)</option>
+        </select>
+        <button id="applyPreset" class="btn">Apply</button>
+      </div>
+      <div class="field-grid">
+        <input id="sw" type="number" value="210" min="1"> 
+        <input id="sh" type="number" value="297" min="1">
+      </div>
+      <div class="muted small">Sheet width × height in mm (print page size)</div>
+
+      <label>Margins & Spacing (mm)</label>
+      <div class="field-grid">
+        <input id="margin" type="number" value="5" min="0"> 
+        <input id="spacing" type="number" value="5" min="0">
+      </div>
+      <div class="muted small">Margin around sheet; spacing between photos</div>
+
+      <label>Fit behavior</label>
+      <select id="fitMode">
+        <option value="no-scale">No scaling (crop)</option>
+        <option value="scale">Scale to fit (preserve aspect)</option>
+        <option value="scale-fill">Scale to fill (may crop)</option>
+      </select>
+
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+        <button id="generate" class="btn">Generate Sheet</button>
+        <button id="download" class="btn">Download PNG</button>
+        <button id="printBtn" class="btn">Open Print Window</button>
+        <button id="exportPdf" class="btn">Export PDF</button>
+        <button id="reset" class="inline">Reset</button>
+      </div>
+      <div id="message"></div>
+      <p class="muted">Note: For accurate print sizes, choose DPI and use the browser's Print dialog. The generated PNG/PDF uses the chosen DPI to compute pixels from mm. PDF export supports multiple pages if copies &gt; capacity.</p>
+    </div>
+
+    <div class="preview">
+      <label>Crop preview / result</label>
+      <canvas id="previewCanvas" width="420" height="560"></canvas>
+      <div class="muted small">Preview shows one photo crop. The generated sheet will tile this photo according to copies, margins and spacing.</div>
+    </div>
+  </div>
+
+  <!-- jsPDF from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <script>
+    // Utility: mm to px using selected DPI
+    function mmToPx(mm, dpi){ return Math.round(mm * dpi / 25.4); }
+    function pxToMm(px, dpi){ return px * 25.4 / dpi; }
+
+    const fileInput = document.getElementById('file');
+    const fileName = document.getElementById('fileName');
+    const previewCanvas = document.getElementById('previewCanvas');
+    const pctx = previewCanvas.getContext('2d');
+
+    let img = new Image();
+    let imgLoaded = false;
+
+    fileInput.addEventListener('change', e=>{
+      const f = e.target.files[0];
+      if(!f) return;
+      fileName.textContent = f.name;
+      const url = URL.createObjectURL(f);
+      img = new Image();
+      img.onload = ()=>{ imgLoaded = true; drawPreview(); URL.revokeObjectURL(url); };
+      img.onerror = ()=>{ alert('Could not load image'); };
+      img.src = url;
+    });
+
+    // controls
+    const pw = document.getElementById('pw');
+    const ph = document.getElementById('ph');
+    const copies = document.getElementById('copies');
+    const dpiEl = document.getElementById('dpi');
+    const sw = document.getElementById('sw');
+    const sh = document.getElementById('sh');
+    const margin = document.getElementById('margin');
+    const spacing = document.getElementById('spacing');
+    const preset = document.getElementById('preset');
+    const applyPreset = document.getElementById('applyPreset');
+    const fitMode = document.getElementById('fitMode');
+    const message = document.getElementById('message');
+
+    function drawPreview(){
+      pctx.clearRect(0,0,previewCanvas.width,previewCanvas.height);
+      if(!imgLoaded) return;
+      const maxW = previewCanvas.width - 20;
+      const maxH = previewCanvas.height - 20;
+      const dpi = parseInt(dpiEl.value,10);
+      const photoWpx = pw.value * dpi / 25.4;
+      const photoHpx = ph.value * dpi / 25.4;
+      const scale = Math.min(maxW / photoWpx, maxH / photoHpx, 1);
+      const drawW = Math.round(photoWpx * scale);
+      const drawH = Math.round(photoHpx * scale);
+      const mode = fitMode.value;
+      pctx.fillStyle = '#fff'; pctx.fillRect(0,0,previewCanvas.width,previewCanvas.height);
+      const dx = Math.round((previewCanvas.width - drawW)/2);
+      const dy = Math.round((previewCanvas.height - drawH)/2);
+
+      // simple crop/fill behavior
+      if(mode === 'no-scale' || mode === 'scale-fill'){
+        // crop to aspect
+        const targetRatio = (pw.value)/(ph.value);
+        const imgRatio = img.width / img.height;
+        let sx=0, sy=0, swidth=img.width, sheight=img.height;
+        if(imgRatio > targetRatio){ swidth = Math.round(img.height * targetRatio); sx = Math.round((img.width - swidth)/2); }
+        else { sheight = Math.round(img.width / targetRatio); sy = Math.round((img.height - sheight)/2); }
+        pctx.drawImage(img, sx, sy, swidth, sheight, dx, dy, drawW, drawH);
+      } else {
+        pctx.drawImage(img, 0,0, img.width, img.height, dx, dy, drawW, drawH);
+      }
+      pctx.strokeStyle = '#777'; pctx.setLineDash([6,4]); pctx.strokeRect(dx+0.5,dy+0.5,drawW,drawH);
+    }
+
+    [pw,ph,dpiEl,fitMode].forEach(el=>el.addEventListener('change',drawPreview));
+
+    applyPreset.addEventListener('click', ()=>{
+      const v = preset.value;
+      if(v==='a4'){ sw.value=210; sh.value=297; }
+      else if(v==='a4-land'){ sw.value=297; sh.value=210; }
+      else if(v==='85x297'){ sw.value=85; sh.value=297; }
+      drawPreview();
+    });
+
+    async function buildPages(dpi, photoWmm, photoHmm, sheetWmm, sheetHmm, marginMm, spacingMm, copiesCount, fit){
+      const sheetWpx = mmToPx(sheetWmm, dpi);
+      const sheetHpx = mmToPx(sheetHmm, dpi);
+      const photoWpx = mmToPx(photoWmm, dpi);
+      const photoHpx = mmToPx(photoHmm, dpi);
+      const marginPx = mmToPx(marginMm, dpi);
+      const spacingPx = mmToPx(spacingMm, dpi);
+
+      const usableW = sheetWpx - 2*marginPx + spacingPx;
+      const usableH = sheetHpx - 2*marginPx + spacingPx;
+      const cols = Math.max(1, Math.floor((usableW) / (photoWpx + spacingPx)));
+      const rows = Math.max(1, Math.floor((usableH) / (photoHpx + spacingPx)));
+      const capacity = cols * rows;
+      const pagesNeeded = Math.max(1, Math.ceil(copiesCount / capacity));
+
+      const pages = [];
+      let remaining = copiesCount;
+
+      for(let p=0;p<pagesNeeded;p++){
+        const toPlace = Math.min(remaining, capacity);
+        const canvas = document.createElement('canvas');
+        canvas.width = sheetWpx; canvas.height = sheetHpx;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+        let placed = 0;
+        for(let r=0;r<rows && placed<toPlace;r++){
+          for(let c=0;c<cols && placed<toPlace;c++){
+            const x = marginPx + c*(photoWpx + spacingPx);
+            const y = marginPx + r*(photoHpx + spacingPx);
+            drawImageInBox(ctx, img, x, y, photoWpx, photoHpx, fit);
+            placed++;
+          }
+        }
+        // convert to dataURL (PNG) — potential large memory for many high-DPI pages
+        const dataUrl = canvas.toDataURL('image/png');
+        pages.push({dataUrl, placed});
+        remaining -= placed;
+      }
+
+      return {pages, cols, rows, capacity, pagesNeeded};
+    }
+
+    document.getElementById('generate').addEventListener('click', async ()=>{
+      if(!imgLoaded){ alert('Please upload an image first'); return; }
+      message.textContent = '';
+      const dpi = parseInt(dpiEl.value,10);
+      const photoWmm = parseFloat(pw.value);
+      const photoHmm = parseFloat(ph.value);
+      const sheetWmm = parseFloat(sw.value);
+      const sheetHmm = parseFloat(sh.value);
+      const marginMm = parseFloat(margin.value);
+      const spacingMm = parseFloat(spacing.value);
+      const copiesCount = parseInt(copies.value,10);
+      const fit = fitMode.value;
+
+      const result = await buildPages(dpi, photoWmm, photoHmm, sheetWmm, sheetHmm, marginMm, spacingMm, copiesCount, fit);
+      window._lastGeneratedPages = {result, sheetWmm, sheetHmm, dpi};
+
+      // show first page in preview
+      const canvasImg = new Image();
+      canvasImg.onload = ()=>{
+        pctx.clearRect(0,0,previewCanvas.width,previewCanvas.height);
+        const scale = Math.min(previewCanvas.width / canvasImg.width, previewCanvas.height / canvasImg.height, 1);
+        const dw = canvasImg.width * scale, dh = canvasImg.height * scale;
+        const dx = (previewCanvas.width - dw)/2, dy = (previewCanvas.height - dh)/2;
+        pctx.fillStyle='#fff'; pctx.fillRect(0,0,previewCanvas.width,previewCanvas.height);
+        pctx.drawImage(canvasImg, 0,0, canvasImg.width, canvasImg.height, dx, dy, dw, dh);
+      };
+      canvasImg.src = result.pages[0].dataUrl;
+
+      message.textContent = 'Generated: pages=' + result.pages.length + ', capacity per page=' + result.capacity + ', placed total=' + (copiesCount - Math.max(0, (result.pages.length*result.capacity - copiesCount))) + '.';
+    });
+
+    function drawImageInBox(ctx, img, x, y, w, h, mode){
+      const targetRatio = w / h; const imgRatio = img.width / img.height;
+      let sx=0, sy=0, sw=img.width, sh=img.height;
+      if(mode === 'no-scale'){
+        if(imgRatio > targetRatio){ sw = Math.round(img.height * targetRatio); sx = Math.round((img.width - sw)/2); }
+        else { sh = Math.round(img.width / targetRatio); sy = Math.round((img.height - sh)/2); }
+        ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+      } else if(mode === 'scale'){
+        const scale = Math.min(w / img.width, h / img.height);
+        const dw = Math.round(img.width * scale); const dh = Math.round(img.height * scale);
+        const dx = Math.round(x + (w - dw)/2); const dy = Math.round(y + (h - dh)/2);
+        ctx.drawImage(img, 0,0, img.width, img.height, dx, dy, dw, dh);
+      } else if(mode === 'scale-fill'){
+        if(imgRatio > targetRatio){ sw = Math.round(img.height * targetRatio); sx = Math.round((img.width - sw)/2); }
+        else { sh = Math.round(img.width / targetRatio); sy = Math.round((img.height - sh)/2); }
+        ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+      }
+    }
+
+    document.getElementById('download').addEventListener('click', ()=>{
+      if(!window._lastGeneratedPages){ alert('Generate sheet first'); return; }
+      // download first page PNG
+      const url = window._lastGeneratedPages.result.pages[0].dataUrl;
+      const a = document.createElement('a'); a.href = url; a.download = 'photo-sheet-page1.png'; document.body.appendChild(a); a.click(); a.remove();
+    });
+
+    document.getElementById('printBtn').addEventListener('click', ()=>{
+      if(!window._lastGeneratedPages){ alert('Generate sheet first'); return; }
+      const {result, sheetWmm, sheetHmm} = window._lastGeneratedPages;
+      const win = window.open('', '_blank');
+      const style = `
+        <style>
+          @page { size: ${sheetWmm}mm ${sheetHmm}mm; margin: 0; }
+          html,body{height:100%;margin:0;padding:0}
+          img{width:${sheetWmm}mm;height:${sheetHmm}mm;display:block}
+        </style>`;
+      let body = '';
+      result.pages.forEach(p=>{ body += '<img src="'+p.dataUrl+'">'; });
+      win.document.write('<!doctype html><html><head><meta charset="utf-8">'+style+'</head><body>'+body+'</body></html>');
+      win.document.close();
+      win.focus();
+      // user prints manually from that window; we could auto-invoke print but prefer user control
+    });
+
+    document.getElementById('exportPdf').addEventListener('click', async ()=>{
+      if(!window._lastGeneratedPages){ alert('Generate sheet first'); return; }
+      const {result, sheetWmm, sheetHmm} = window._lastGeneratedPages;
+      const { jspdf } = window.jspdf;
+
+      // create PDF with page size equal to sheet mm
+      const pdf = new jspdf.jsPDF({unit:'mm', format:[sheetWmm, sheetHmm]});
+
+      for(let i=0;i<result.pages.length;i++){
+        const page = result.pages[i];
+        // add image full-bleed
+        // jsPDF addImage expects imageData, format, x(mm), y(mm), width(mm), height(mm)
+        pdf.addImage(page.dataUrl, 'PNG', 0, 0, sheetWmm, sheetHmm);
+        if(i < result.pages.length - 1) pdf.addPage([sheetWmm, sheetHmm], 'portrait');
+      }
+
+      pdf.save('photo-sheet.pdf');
+    });
+
+    document.getElementById('reset').addEventListener('click', ()=>{ location.reload(); });
+
+    drawPreview();
+  </script>
+</body>
+</html>
